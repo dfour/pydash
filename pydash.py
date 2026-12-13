@@ -15,9 +15,13 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication,
+    QButtonGroup,
+    QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QProgressBar,
     QPushButton,
     QStackedWidget,
     QVBoxLayout,
@@ -46,7 +50,7 @@ class TelemetryData(QObject):
         self.speed = 0.0  # Vehicle speed in MPH
         self.rpm = 0.0  # Engine RPM
         self.gear = 1  # Current gear index in GEARS
-        self.drive_mode = "COMFORT"  # Drive mode: COMFORT, SPORT, ECO
+        self.drive_mode = "NORMAL"  # Drive mode: NORMAL, SPORT
         self.coolant_temp = 86.0  # Coolant temperature in °C
         self.oil_temp = 90.0  # Oil temperature in °C
         self.oil_pressure = 16.0  # Oil pressure in PSI
@@ -63,6 +67,8 @@ class TelemetryData(QObject):
         self.steering_angle = 0.0
         self.traction_control_on = True
         self.handbrake_engaged = True
+        self.lateral_g = 0.0
+        self.longitudinal_g = 0.0
         
 
     def toggle_headlights(self):
@@ -456,6 +462,66 @@ class CarDashboard(QMainWindow):
         ):
             monitoring_layout.addWidget(gauge, 1)
         self.dashboard_stack.addWidget(monitoring_page)
+
+        racing_page = QWidget()
+        racing_page.setObjectName("RacingPage")
+        racing_layout = QHBoxLayout(racing_page)
+        racing_layout.setContentsMargins(10, 10, 10, 10)
+        racing_layout.setSpacing(14)
+
+        driver_panel = QFrame()
+        driver_panel.setObjectName("RacePanel")
+        driver_layout = QVBoxLayout(driver_panel)
+        driver_layout.setSpacing(12)
+        driver_title = QLabel("DRIVER INPUT")
+        driver_title.setObjectName("RaceSectionTitle")
+        driver_layout.addWidget(driver_title)
+
+        throttle_title = QLabel("THROTTLE POSITION")
+        throttle_title.setObjectName("RaceMetricTitle")
+        driver_layout.addWidget(throttle_title)
+        self.race_throttle_value = QLabel("0%")
+        self.race_throttle_value.setObjectName("RaceInputValue")
+        driver_layout.addWidget(self.race_throttle_value)
+        self.race_throttle_bar = QProgressBar()
+        self.race_throttle_bar.setObjectName("ThrottleBar")
+        self.race_throttle_bar.setRange(0, 100)
+        self.race_throttle_bar.setTextVisible(False)
+        driver_layout.addWidget(self.race_throttle_bar)
+
+        steering_title = QLabel("STEERING ANGLE")
+        steering_title.setObjectName("RaceMetricTitle")
+        driver_layout.addWidget(steering_title)
+        self.race_steering_value = QLabel("+0.0°")
+        self.race_steering_value.setObjectName("RaceInputValue")
+        driver_layout.addWidget(self.race_steering_value)
+
+        clutch_title = QLabel("CLUTCH")
+        clutch_title.setObjectName("RaceMetricTitle")
+        driver_layout.addWidget(clutch_title)
+        self.race_clutch_value = QLabel("DISENGAGED")
+        self.race_clutch_value.setObjectName("RaceInputValue")
+        driver_layout.addWidget(self.race_clutch_value)
+        driver_layout.addStretch()
+        racing_layout.addWidget(driver_panel, 1)
+
+        race_status_grid = QGridLayout()
+        race_status_grid.setSpacing(12)
+        self.race_traction_value = self.add_race_card(
+            race_status_grid, "TRACTION CONTROL", 0, 0
+        )
+        self.race_handbrake_value = self.add_race_card(
+            race_status_grid, "HAND BRAKE", 0, 1
+        )
+        self.race_lateral_g_value = self.add_race_card(
+            race_status_grid, "LATERAL G", 1, 0
+        )
+        self.race_longitudinal_g_value = self.add_race_card(
+            race_status_grid, "LONGITUDINAL G", 1, 1
+        )
+        racing_layout.addLayout(race_status_grid, 2)
+        self.dashboard_stack.addWidget(racing_page)
+
         main_layout.addWidget(self.dashboard_stack, 1)
 
         # --- BOTTOM TOUCH CONTROLS ---
@@ -474,9 +540,24 @@ class CarDashboard(QMainWindow):
         self.btn_hazard.setCheckable(True)
         self.btn_hazard.setObjectName("HazardButton")
 
+        self.btn_drive = QPushButton("DRIVE")
+        self.btn_drive.setCheckable(True)
+
         self.btn_monitoring = QPushButton("ENGINE MONITOR")
         self.btn_monitoring.setCheckable(True)
-        self.btn_monitoring.clicked.connect(self.toggle_monitoring)
+
+        self.btn_racing = QPushButton("RACE")
+        self.btn_racing.setCheckable(True)
+
+        self.dashboard_buttons = QButtonGroup(self)
+        self.dashboard_buttons.setExclusive(True)
+        self.dashboard_buttons.addButton(self.btn_drive, 0)
+        self.dashboard_buttons.addButton(self.btn_monitoring, 1)
+        self.dashboard_buttons.addButton(self.btn_racing, 2)
+        self.dashboard_buttons.idClicked.connect(
+            self.dashboard_stack.setCurrentIndex
+        )
+        self.btn_drive.setChecked(True)
 
         self.btn_sim = QPushButton("DEMO: ON")
         self.btn_sim.setCheckable(True)
@@ -487,7 +568,9 @@ class CarDashboard(QMainWindow):
             self.btn_mode,
             self.btn_lights,
             self.btn_hazard,
+            self.btn_drive,
             self.btn_monitoring,
+            self.btn_racing,
             self.btn_sim,
         ]:
             btn.setMinimumHeight(55)
@@ -498,8 +581,24 @@ class CarDashboard(QMainWindow):
     def toggleHeadlights(self, checked):
         self.telemetry.toggle_headlights()
 
-    def toggle_monitoring(self, checked):
-        self.dashboard_stack.setCurrentIndex(1 if checked else 0)
+    def add_race_card(self, layout, title, row, column):
+        card = QFrame()
+        card.setObjectName("RaceCard")
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(12, 10, 12, 10)
+        card_layout.setSpacing(4)
+
+        title_label = QLabel(title)
+        title_label.setObjectName("RaceMetricTitle")
+        value_label = QLabel("--")
+        value_label.setObjectName("RaceCardValue")
+        value_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        card_layout.addWidget(title_label)
+        card_layout.addStretch()
+        card_layout.addWidget(value_label)
+        card_layout.addStretch()
+        layout.addWidget(card, row, column)
+        return value_label
 
     def cycle_drive_mode(self):
         modes = [
@@ -532,6 +631,16 @@ class CarDashboard(QMainWindow):
         if self.demo_active:
             self.telemetry.rpm = 0.8 + self.sim_time % 7
             self.telemetry.gear = int((self.sim_time / 7) % 5) + 2
+            self.telemetry.throttle_position = (
+                45 + 35 * math.sin(self.sim_time * 0.7)
+            )
+            self.telemetry.clutch_engaged = self.sim_time % 7 < 6.8
+            self.telemetry.steering_angle = 30 * math.sin(self.sim_time * 0.5)
+            self.telemetry.handbrake_engaged = False
+            self.telemetry.lateral_g = 0.9 * math.sin(self.sim_time * 0.8)
+            self.telemetry.longitudinal_g = 0.6 * math.sin(
+                self.sim_time * 1.1
+            )
             self.telemetry.coolant_temp = (
                 86
                 + 1.3 * (self.telemetry.rpm - 0.8)
@@ -573,6 +682,28 @@ class CarDashboard(QMainWindow):
         self.afr_gauge.set_value(self.telemetry.afr)
         self.oil_temp_gauge.set_value(self.telemetry.oil_temp)
         self.oil_pressure_gauge.set_value(self.telemetry.oil_pressure)
+        self.race_throttle_value.setText(
+            f"{self.telemetry.throttle_position:.0f}%"
+        )
+        self.race_throttle_bar.setValue(
+            round(self.telemetry.throttle_position)
+        )
+        self.race_clutch_value.setText(
+            "ENGAGED" if self.telemetry.clutch_engaged else "DISENGAGED"
+        )
+        self.race_steering_value.setText(
+            f"{self.telemetry.steering_angle:+.1f}°"
+        )
+        self.race_traction_value.setText(
+            "ON" if self.telemetry.traction_control_on else "OFF"
+        )
+        self.race_handbrake_value.setText(
+            "ENGAGED" if self.telemetry.handbrake_engaged else "RELEASED"
+        )
+        self.race_lateral_g_value.setText(f"{self.telemetry.lateral_g:+.2f} g")
+        self.race_longitudinal_g_value.setText(
+            f"{self.telemetry.longitudinal_g:+.2f} g"
+        )
 
     def apply_styles(self):
         self.setStyleSheet(
@@ -605,6 +736,40 @@ class CarDashboard(QMainWindow):
         padding: 12px;
         font-size: 14px;
         color: #E0E6ED;
+        }
+        QWidget#RacingPage {
+        background-color: #11161B;
+        }
+        QFrame#RacePanel, QFrame#RaceCard {
+        background-color: #1A2026;
+        border: 1px solid #39434D;
+        border-radius: 10px;
+        }
+        QLabel#RaceSectionTitle {
+        color: #FFB000;
+        font-size: 18px;
+        }
+        QLabel#RaceMetricTitle {
+        color: #8895A2;
+        font-size: 12px;
+        }
+        QLabel#RaceInputValue {
+        color: #F4F7FA;
+        font-size: 26px;
+        }
+        QLabel#RaceCardValue {
+        color: #FFB000;
+        font-size: 30px;
+        }
+        QProgressBar#ThrottleBar {
+        background-color: #0D1013;
+        border: 1px solid #39434D;
+        border-radius: 5px;
+        min-height: 16px;
+        }
+        QProgressBar#ThrottleBar::chunk {
+        background-color: #FFB000;
+        border-radius: 4px;
         }
         QPushButton {
         background-color: #1A2026;
