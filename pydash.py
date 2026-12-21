@@ -1,9 +1,22 @@
+#!/usr/bin/env python3
+# Copyright (c) 2024 DarkD
 import math
 import sys
 
-from PySide6.QtCore import QEvent, QObject, QPointF, Qt, QRectF, QTimer, Signal, Slot
+from PySide6.QtCore import (
+    QEvent,
+    QMimeData,
+    QObject,
+    QPointF,
+    Qt,
+    QRectF,
+    QTimer,
+    Signal,
+    Slot,
+)
 from PySide6.QtGui import (
     QColor,
+    QDrag,
     QFont,
     QPainter,
     QPen,
@@ -22,6 +35,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QMenu,
     QProgressBar,
     QPushButton,
     QStackedWidget,
@@ -675,42 +689,276 @@ class DefaultDash(QWidget):
         gauges_layout.addWidget(self.rpm_gauge, 2)
 
 #region dropblock
-class DropBlockWidget(QWidget):
-    """This is essentially a box for holding other parts that allows dropping items into"""
+class DropBlockDragHandle(QLabel):
+    """Starts a drag that lets the dashboard reposition its parent block."""
 
-    def __init__(self,parent=None):
+    def __init__(self, block, parent=None):
+        super().__init__("DRAG", parent)
+        self.block = block
+        self.drag_start_position = None
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.drag_start_position = event.position().toPoint()
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self.drag_start_position is None:
+            return
+        if not (event.buttons() & Qt.MouseButton.LeftButton):
+            return
+        if (
+            (event.position().toPoint() - self.drag_start_position).manhattanLength()
+            < QApplication.startDragDistance()
+        ):
+            return
+
+        drag = QDrag(self)
+        mime_data = QMimeData()
+        mime_data.setData(
+            CustomDragDropDashboard.MIME_TYPE,
+            str(self.block.block_id).encode("ascii"),
+        )
+        drag.setMimeData(mime_data)
+        drag.exec(Qt.DropAction.MoveAction)
+        self.drag_start_position = None
+
+    def mouseReleaseEvent(self, event):
+        self.drag_start_position = None
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
+        super().mouseReleaseEvent(event)
+
+
+class DropBlockWidget(QWidget):
+    """This is a box for holding other parts that allows dropping items into"""
+
+    def __init__(self, dashboard, block_id, parent=None):
         super().__init__(parent)
+        self.dashboard = dashboard
+        self.block_id = block_id
+        self.available_items = {}
+        self.content_widget = None
         self.setAcceptDrops(True)
-        #self.setObjectName("RaceCard")
+        self.setObjectName("DropBlock")
+        self.setMinimumSize(140, 100)
         self.initui()
 
     def initui(self):
-        self.mainlayout = QHBoxLayout()
-        self.setLayout(self.mainlayout)
-        self.removebtn = QPushButton("R")
-        self.mainlayout.addWidget(self.removebtn)
+        self.mainlayout = QVBoxLayout(self)
+        self.mainlayout.setContentsMargins(6, 6, 6, 6)
+        self.mainlayout.setSpacing(6)
 
-    def dragEnterEvent(self, e):
-        e.accept()
+        header = QHBoxLayout()
+        self.drag_handle = DropBlockDragHandle(self, self)
+        header.addWidget(self.drag_handle, 1)
+
+        self.addbtn = QPushButton("+")
+        self.addbtn.setToolTip("Choose contents for this slot")
+        self.addbtn.setEnabled(False)
+        self.addbtn.clicked.connect(self.show_content_menu)
+        header.addWidget(self.addbtn)
+
+        self.removebtn = QPushButton("X")
+        self.removebtn.setToolTip("Remove the current contents and reset this slot")
+        self.removebtn.clicked.connect(self.reset_content)
+        header.addWidget(self.removebtn)
+
+        
+        self.mainlayout.addLayout(header)
+
+        self.content_layout = QVBoxLayout()
+        self.content_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.mainlayout.addLayout(self.content_layout, 1)
+        self.reset_content()
+
+        self.setStyleSheet(
+            """
+            QWidget#DropBlock {
+                background-color: #14181C;
+                border: 1px solid #39434D;
+                border-radius: 8px;
+            }
+            QWidget#DropBlock QLabel {
+                color: #A0AAB2;
+                font-weight: bold;
+            }
+            QWidget#DropBlock QPushButton {
+                background-color: #1A2026;
+                color: #E0E6ED;
+                border: 1px solid #39434D;
+                border-radius: 5px;
+                padding: 5px;
+            }
+            """
+        )
+
+    def set_available_items(self, items):
+        """Set the future content choices as {label: widget_factory}."""
+        self.available_items = dict(items)
+        self.addbtn.setEnabled(bool(self.available_items))
+
+    def show_content_menu(self):
+        if not self.available_items:
+            return
+        menu = QMenu(self)
+        for label, widget_factory in self.available_items.items():
+            action = menu.addAction(label)
+            action.triggered.connect(
+                lambda checked=False, factory=widget_factory: self.set_content(
+                    factory()
+                )
+            )
+        menu.exec(self.addbtn.mapToGlobal(self.addbtn.rect().bottomLeft()))
+
+    def set_content(self, widget):
+        self._remove_content_widget()
+        self.content_widget = widget
+        widget.setParent(self)
+        self.content_layout.addWidget(widget)
+
+    def _remove_content_widget(self):
+        if self.content_widget is not None:
+            self.content_layout.removeWidget(self.content_widget)
+            self.content_widget.deleteLater()
+            self.content_widget = None
+
+    def reset_content(self):
+        self._remove_content_widget()
+        self.content_widget = QLabel("EMPTY SLOT")
+        self.content_widget.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.content_layout.addWidget(self.content_widget)
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasFormat(CustomDragDropDashboard.MIME_TYPE):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event):
+        if not event.mimeData().hasFormat(CustomDragDropDashboard.MIME_TYPE):
+            event.ignore()
+            return
+        block_id = int(
+            bytes(event.mimeData().data(CustomDragDropDashboard.MIME_TYPE)).decode(
+                "ascii"
+            )
+        )
+        self.dashboard.swap_blocks(block_id, self.block_id)
+        event.acceptProposedAction()
+
+
+class DropBlockItemBase(QWidget):
+    """Base class for content that can be dropped into a DropBlockWidget."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("DropBlockItem")
+        self.setMinimumSize(100, 60)
+        self.setStyleSheet(
+            """
+            QWidget#DropBlockItem {
+                background-color: #1A2026;
+                border: 1px solid #39434D;
+                border-radius: 5px;}"""
+            )
+        self.initui()
+
+    def initui(self):
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(6, 6, 6, 6)
+        layout.setSpacing(4)
+        self.label = QLabel("Content Item")
+        self.label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(self.label)
+
+
+class DropBlockItemTextDisplay(DropBlockItemBase):
+    """A simple text display that can be dropped into a DropBlockWidget."""
+
+    def __init__(self, text="Hello World", parent=None):
+        super().__init__(parent)
+        self.label.setText(text)
+    
     
 
 class CustomDragDropDashboard(QWidget):
+    """A grid of content blocks that can be reset and rearranged."""
 
-    def __init__(self,parent=None):
+    MIME_TYPE = "application/x-pydash-drop-block"
+
+    def __init__(self, parent=None):
         super().__init__(parent)
+        self.blocks = {}
+        self.block_positions = {}
+        self.available_items = {}
         self.setAcceptDrops(True)
         self.initui()
 
     def initui(self):
-        mainlayout = QGridLayout()
-        self.setLayout(mainlayout)
+        self.mainlayout = QGridLayout()
+        self.mainlayout.setSpacing(8)
+        self.setLayout(self.mainlayout)
 
-        for h in range(0,3):
-            for w in range(0,5):
-                mainlayout.addWidget(DropBlockWidget(),h,w)
+        block_id = 0
+        for row in range(3):
+            for column in range(5):
+                block = DropBlockWidget(self, block_id, self)
+                block.set_content(DropBlockItemTextDisplay(f"Block {block_id}"))
+                self.blocks[block_id] = block
+                self.block_positions[block_id] = (row, column)
+                self.mainlayout.addWidget(block, row, column)
+                block_id += 1
+
+    def set_available_items(self, items):
+        """Register content factories that can be selected in every block."""
+        self.available_items = dict(items)
+        for block in self.blocks.values():
+            block.set_available_items(self.available_items)
+
+    def swap_blocks(self, first_id, second_id):
+        if first_id == second_id:
+            return
+        if first_id not in self.blocks or second_id not in self.blocks:
+            return
+
+        first_position = self.block_positions[first_id]
+        second_position = self.block_positions[second_id]
+        first_block = self.blocks[first_id]
+        second_block = self.blocks[second_id]
+
+        self.mainlayout.removeWidget(first_block)
+        self.mainlayout.removeWidget(second_block)
+        self.mainlayout.addWidget(first_block, *second_position)
+        self.mainlayout.addWidget(second_block, *first_position)
+        self.block_positions[first_id] = second_position
+        self.block_positions[second_id] = first_position
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasFormat(self.MIME_TYPE):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event):
+        if not event.mimeData().hasFormat(self.MIME_TYPE):
+            event.ignore()
+            return
+        block_id = int(bytes(event.mimeData().data(self.MIME_TYPE)).decode("ascii"))
+        drop_position = event.position().toPoint()
+        target_id = min(
+            self.blocks,
+            key=lambda candidate_id: (
+                self.blocks[candidate_id].geometry().center() - drop_position
+            ).manhattanLength(),
+        )
+        self.swap_blocks(block_id, target_id)
+        event.acceptProposedAction()
 
     
-
+#region main dashboard
 class CarDashboard(QMainWindow):
     def __init__(self):
         super().__init__()
