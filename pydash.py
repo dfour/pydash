@@ -57,6 +57,9 @@ from datetime import datetime
 #   add canbus conversion tool for getting id, byte and endian data
 #   add way to switch styles or set custom styles
 #   add gpio input for rpi or arduino input system(first rpi)
+#   add horizontal guage display for custom dash
+#   add graph display for custom dash
+#   add boolean toggle for custom dash
 
 GEARS = ["R","N","1","2","3","4","5","6"]
 FINAL_DRIVE = 3.73
@@ -79,6 +82,7 @@ class TelemetryData(QObject):
         self.speed = 0.0  # Vehicle speed in MPH
         self.rpm = 0.0  # Engine RPM
         self.gear = 1  # Current gear index in GEARS
+        self.gearString = GEARS[self.gear]  # Current gear as string
         self.drive_mode = "NORMAL"  # Drive mode: NORMAL, SPORT
         self.coolant_temp = 86.0  # Coolant temperature in °C
         self.oil_temp = 90.0  # Oil temperature in °C
@@ -100,7 +104,9 @@ class TelemetryData(QObject):
         self.lateral_g = 0.0
         self.longitudinal_g = 0.0
         self.hazardLight_on = False
-        
+    
+    
+
 
     def toggle_headlights(self):
         self.headlights_on = not self.headlights_on
@@ -141,6 +147,7 @@ class CircularGauge(QWidget):
         self.danger_zone_start = danger_zone_start
         self.danger_zone_end = danger_zone_end
         self._value = min_val
+        self.guageTitleSize = 9
         self.setMinimumSize(minimum_size, minimum_size)
 
     def set_value(self, val):
@@ -242,7 +249,7 @@ class CircularGauge(QWidget):
         painter.drawText(QRectF(-60, 20, 120, 20), Qt.AlignCenter, self.unit)
 
         painter.setPen(active_color)
-        painter.setFont(QFont("Segoe UI", 9, QFont.Bold))
+        painter.setFont(QFont("Segoe UI", self.guageTitleSize, QFont.Bold))
         painter.drawText(QRectF(-60, 75, 120, 20), Qt.AlignCenter, self.title)
 
 #region rotary
@@ -695,17 +702,18 @@ class DefaultDash(QWidget):
         gauges_layout.addWidget(self.rpm_gauge, 2)
 
 #region dropblockDragHandle
-class DropBlockDragHandle(QLabel):
+class DropBlockDragHandle(QWidget):
     """Starts a drag that lets the dashboard reposition its parent block."""
 
     def __init__(self, block, parent=None):
-        super().__init__("DRAG", parent)
+        #super().__init__("DRAG", parent)
+        super().__init__(parent)
         self.block = block
         self.drag_start_position = None
-        self.setAlignment(Qt.AlignmentFlag.AlignLeft)
+        #self.setAlignment(Qt.AlignmentFlag.AlignLeft)
         self.setCursor(Qt.CursorShape.OpenHandCursor)
-        grab_icon = QPixmap('grab_icon_24.png')
-        self.setPixmap(grab_icon)
+        #grab_icon = QPixmap('grab_icon_24.png')
+        #self.setPixmap(grab_icon)
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
@@ -728,7 +736,8 @@ class DropBlockDragHandle(QLabel):
         mime_data = QMimeData()
         mime_data.setData(
             CustomDragDropDashboard.MIME_TYPE,
-            str(self.block.block_id).encode("ascii"),
+            #str(self.block.block_id).encode("ascii"),
+            str(self.block_id).encode("ascii"),
         )
         drag.setMimeData(mime_data)
         drag.exec(Qt.DropAction.MoveAction)
@@ -740,7 +749,7 @@ class DropBlockDragHandle(QLabel):
         super().mouseReleaseEvent(event)
 
 #region dropblockwidget
-class DropBlockWidget(QWidget):
+class DropBlockWidget(DropBlockDragHandle):
     """This is a box for holding other parts that allows dropping items into"""
 
     def __init__(self, dashboard, block_id, parent=None):
@@ -760,22 +769,27 @@ class DropBlockWidget(QWidget):
         self.mainlayout.setSpacing(6)
 
         header = QHBoxLayout()
-        self.drag_handle = DropBlockDragHandle(self, self)
-        header.addWidget(self.drag_handle, 1)
-
-        # removed as it is now in the widgetbox
-        #self.addbtn = QPushButton("+")
-        #self.addbtn.setToolTip("Choose contents for this slot")
-        #self.addbtn.setEnabled(False)
-        #self.addbtn.clicked.connect(self.show_content_menu)
-        #header.addWidget(self.addbtn)
+        #self.drag_handle = DropBlockDragHandle(self, self)
+        #header.addWidget(self.drag_handle, 1)
 
         self.removebtn = QPushButton("X")
         self.removebtn.setToolTip("Remove the current contents and reset this slot")
+        self.removebtn.setStyleSheet(
+                        """
+                        QPushButton {
+                            background-color: #0D1013;
+                            color: #ECF0F1;
+                            border: 0px solid #39434D;
+                            border-radius: 0px;
+                        }
+                        QPushButton:hover {
+                            background-color: #34495E;
+                        }
+                        """
+                    )
         self.removebtn.clicked.connect(self.reset_content)
         header.addWidget(self.removebtn)
 
-        
         self.mainlayout.addLayout(header)
 
         self.content_layout = QVBoxLayout()
@@ -881,8 +895,20 @@ class DropBlockItemBase(QWidget):
         layout.setContentsMargins(6, 6, 6, 6)
         layout.setSpacing(4)
         if self.showTitle:
-            self.label = QLabel("Content Item")
-            self.label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.label = QPushButton("Content Item")
+            self.label.setStyleSheet(
+                """
+                QPushButton {
+                    background-color: #0D1013;
+                    color: #ECF0F1;
+                    border: 0px solid #39434D;
+                    border-radius: 0px;
+                }
+                QPushButton:hover {
+                    background-color: #34495E;
+                }
+                """
+            )
             layout.addWidget(self.label)
         else:
             self.label = None
@@ -894,15 +920,26 @@ class DropBlockItemTextDisplay(DropBlockItemBase):
     def __init__(self, text="Hello World", parent=None):
         super().__init__(parent, hasTitle=True)
         self.label.setText(text)
-        self.editTextbtn = QPushButton("+")
-        self.editTextbtn.setToolTip("Edit the text displayed in this block")
-        self.editTextbtn.clicked.connect(self.edit_text)
-        self.layout().addWidget(self.editTextbtn)
+        self.label.setToolTip("Edit the text displayed in this block")
+        self.label.clicked.connect(self.edit_text)
 
     def edit_text(self):
         text, ok = QInputDialog.getText(self, "Edit Text", "Enter new text:", text=self.label.text())
         if ok:
             self.label.setText(text)
+
+class DropBlockItemDynamicTextDisplay(DropBlockItemTextDisplay):
+    """A text display that updates based on telemetry data."""
+
+    def __init__(self, sourceDataName,prefix="",suffix="", parent=None):
+        super().__init__(text="", parent=parent)
+        self.sourceDataName = sourceDataName
+        self.prefix = prefix
+        self.suffix = suffix
+
+    def updateTelemetry(self, teleData):
+        value = getattr(teleData, self.sourceDataName)
+        self.label.setText(f"{self.prefix}{value}{self.suffix}")
     
     
 class DropBlockItemImage(DropBlockItemBase):
@@ -922,25 +959,38 @@ class DropBlockItemImage(DropBlockItemBase):
             self.image_display.setText(f"Image not found:\n{image_path.name}")
         else:
             self.update_image_size()
+        self.isDragging = False
 
-    def mousePressEvent(self, event):
+    def mousemoveEvent(self, event):
+        if event.buttons() & Qt.MouseButton.LeftButton:
+            self.isDragging = True
+        super().mousemoveEvent(event)
+            
+    def mouseReleaseEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
-            file_dialog = QFileDialog(self, "Select Image")
-            file_dialog.setNameFilter("Images (*.png *.jpg *.bmp *.gif)")
-            if file_dialog.exec():
-                selected_files = file_dialog.selectedFiles()
-                if selected_files:
-                    new_image_path = Path(selected_files[0])
-                    new_image = QPixmap(str(new_image_path))
-                    if not new_image.isNull():
-                        self.image = new_image
-                        self.update_image_size()
-                    else:
-                        QMessageBox.warning(
-                            self,
-                            "Invalid Image",
-                            f"The selected file is not a valid image:\n{new_image_path.name}",
-                        )
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+            if not self.isDragging:
+                self.changeImage()
+            self.isDragging = False
+        super().mouseReleaseEvent(event)
+
+    def changeImage(self):
+        file_dialog = QFileDialog(self, "Select Image")
+        file_dialog.setNameFilter("Images (*.png *.jpg *.bmp *.gif)")
+        if file_dialog.exec():
+            selected_files = file_dialog.selectedFiles()
+            if selected_files:
+                new_image_path = Path(selected_files[0])
+                new_image = QPixmap(str(new_image_path))
+                if not new_image.isNull():
+                    self.image = new_image
+                    self.update_image_size()
+                else:
+                    QMessageBox.warning(
+                        self,
+                        "Invalid Image",
+                        f"The selected file is not a valid image:\n{new_image_path.name}",
+                    )
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -1007,6 +1057,7 @@ class DropBlockItemGauge(DropBlockItemBase):
             accent_color=QColor("#8809D1"),
             minimum_size=150,
         )
+        self.gauge.guageTitleSize = 15
         self.layout().addWidget(self.gauge, 1)
 
     def updateTelemetry(self, teleData):
@@ -1048,8 +1099,14 @@ class CustomDragDropDashboard(QWidget):
             "Image": lambda: DropBlockItemImage("indicator_left.png"),
             "Throttle Position": lambda: DropBlockItemVerticalSlider("throttle_position", 0, 100, title="Throttle"),
             "Brake Position": lambda: DropBlockItemVerticalSlider("brake_position", 0, 100, title="Brake"),
+            #"Longitudinal G": lambda: DropBlockItemVerticalSlider("longitudinal_g",-2.0,2.0,title="Longitudinal G"), # not precise enough for float values
             "Vehicle Speed Gauge": lambda: DropBlockItemGauge("speed",0,160,8,title="Speed"),
+            "RPM Gauge": lambda: DropBlockItemGauge("rpm",0,9,9,unit="x1000rpm",title="RPM"),
             "Oil Temp Gauge": lambda: DropBlockItemGauge("oil_temp",0,160,8,unit="°C",title="Oil Temp"),
+            "Oil Pressure Gauge": lambda: DropBlockItemGauge("oil_pressure",0,160,8,unit="psi",title="Oil Pressure"),
+            "Coolant Temp Gauge": lambda: DropBlockItemGauge("coolant_temp",0,160,8,unit="°C",title="Coolant Temp"),
+            "AFR Gauge": lambda: DropBlockItemGauge("afr",0,25,8,unit="",title="AFR"),
+            "Gear" : lambda: DropBlockItemDynamicTextDisplay("gearString",prefix="Gear: "),
         })
 
     def updateTelemetry(self, teleData):
@@ -1362,6 +1419,7 @@ class CarDashboard(QMainWindow):
         if self.demo_active:
             self.telemetry.rpm = 0.8 + self.sim_time % 7
             self.telemetry.gear = int((self.sim_time / 7) % 5) + 2
+            self.telemetry.gearString = GEARS[self.telemetry.gear]
             self.telemetry.throttle_position = (
                 45 + 35 * math.sin(self.sim_time * 0.7)
             )
