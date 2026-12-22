@@ -2,6 +2,7 @@
 # Copyright (c) 2024 DarkD
 import math
 import sys
+from pathlib import Path
 
 from PySide6.QtCore import (
     QEvent,
@@ -30,19 +31,24 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
+    QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QMainWindow,
     QMenu,
+    QMessageBox,
     QProgressBar,
     QPushButton,
     QStackedWidget,
+    QSlider,
     QVBoxLayout,
     QWidget,
 )
 import pyqtgraph as pg
+from datetime import datetime
 
 # TODO
 #   change racemode to custom mode with drag and drop system so monitoring tools can be moved about on screen
@@ -56,8 +62,8 @@ GEARS = ["R","N","1","2","3","4","5","6"]
 FINAL_DRIVE = 3.73
 GEAR_RATIOS = [3.446,0.00000001,3.794,2.324,1.624,1.271,1.0,0.794]
 
-DEBUG = False
-TEST_MODE = False
+DEBUG = False # for showing debug data
+TEST_MODE = True # for normal testing on dektop
 
 OUTER_BEZEL_COLOR = QColor("#8809D1")
 INNER_BEZEL_COLOR = QColor("#14181C")
@@ -688,7 +694,7 @@ class DefaultDash(QWidget):
         gauges_layout.addWidget(self.inrlbl)
         gauges_layout.addWidget(self.rpm_gauge, 2)
 
-#region dropblock
+#region dropblockDragHandle
 class DropBlockDragHandle(QLabel):
     """Starts a drag that lets the dashboard reposition its parent block."""
 
@@ -696,8 +702,10 @@ class DropBlockDragHandle(QLabel):
         super().__init__("DRAG", parent)
         self.block = block
         self.drag_start_position = None
-        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setAlignment(Qt.AlignmentFlag.AlignLeft)
         self.setCursor(Qt.CursorShape.OpenHandCursor)
+        grab_icon = QPixmap('grab_icon_24.png')
+        self.setPixmap(grab_icon)
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
@@ -731,7 +739,7 @@ class DropBlockDragHandle(QLabel):
         self.setCursor(Qt.CursorShape.OpenHandCursor)
         super().mouseReleaseEvent(event)
 
-
+#region dropblockwidget
 class DropBlockWidget(QWidget):
     """This is a box for holding other parts that allows dropping items into"""
 
@@ -743,7 +751,7 @@ class DropBlockWidget(QWidget):
         self.content_widget = None
         self.setAcceptDrops(True)
         self.setObjectName("DropBlock")
-        self.setMinimumSize(140, 100)
+        self.setMinimumSize(50, 50)
         self.initui()
 
     def initui(self):
@@ -755,11 +763,12 @@ class DropBlockWidget(QWidget):
         self.drag_handle = DropBlockDragHandle(self, self)
         header.addWidget(self.drag_handle, 1)
 
-        self.addbtn = QPushButton("+")
-        self.addbtn.setToolTip("Choose contents for this slot")
-        self.addbtn.setEnabled(False)
-        self.addbtn.clicked.connect(self.show_content_menu)
-        header.addWidget(self.addbtn)
+        # removed as it is now in the widgetbox
+        #self.addbtn = QPushButton("+")
+        #self.addbtn.setToolTip("Choose contents for this slot")
+        #self.addbtn.setEnabled(False)
+        #self.addbtn.clicked.connect(self.show_content_menu)
+        #header.addWidget(self.addbtn)
 
         self.removebtn = QPushButton("X")
         self.removebtn.setToolTip("Remove the current contents and reset this slot")
@@ -786,7 +795,7 @@ class DropBlockWidget(QWidget):
                 font-weight: bold;
             }
             QWidget#DropBlock QPushButton {
-                background-color: #1A2026;
+                background-color: #0D1013;
                 color: #E0E6ED;
                 border: 1px solid #39434D;
                 border-radius: 5px;
@@ -798,7 +807,7 @@ class DropBlockWidget(QWidget):
     def set_available_items(self, items):
         """Set the future content choices as {label: widget_factory}."""
         self.available_items = dict(items)
-        self.addbtn.setEnabled(bool(self.available_items))
+        #self.addbtn.setEnabled(bool(self.available_items))
 
     def show_content_menu(self):
         if not self.available_items:
@@ -811,7 +820,7 @@ class DropBlockWidget(QWidget):
                     factory()
                 )
             )
-        menu.exec(self.addbtn.mapToGlobal(self.addbtn.rect().bottomLeft()))
+        menu.exec(self.content_widget.mapToGlobal(self.content_widget.rect().bottomLeft()))
 
     def set_content(self, widget):
         self._remove_content_widget()
@@ -827,8 +836,8 @@ class DropBlockWidget(QWidget):
 
     def reset_content(self):
         self._remove_content_widget()
-        self.content_widget = QLabel("EMPTY SLOT")
-        self.content_widget.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.content_widget = QPushButton("Add Item")
+        self.content_widget.clicked.connect(self.show_content_menu)
         self.content_layout.addWidget(self.content_widget)
 
     def dragEnterEvent(self, event):
@@ -849,11 +858,11 @@ class DropBlockWidget(QWidget):
         self.dashboard.swap_blocks(block_id, self.block_id)
         event.acceptProposedAction()
 
-
+#region dropblockitembase
 class DropBlockItemBase(QWidget):
     """Base class for content that can be dropped into a DropBlockWidget."""
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None,hasTitle=False):
         super().__init__(parent)
         self.setObjectName("DropBlockItem")
         self.setMinimumSize(100, 60)
@@ -864,26 +873,147 @@ class DropBlockItemBase(QWidget):
                 border: 1px solid #39434D;
                 border-radius: 5px;}"""
             )
+        self.showTitle = hasTitle
         self.initui()
 
     def initui(self):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(6, 6, 6, 6)
         layout.setSpacing(4)
-        self.label = QLabel("Content Item")
-        self.label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(self.label)
+        if self.showTitle:
+            self.label = QLabel("Content Item")
+            self.label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            layout.addWidget(self.label)
+        else:
+            self.label = None
 
-
+#region dropblockitemtext
 class DropBlockItemTextDisplay(DropBlockItemBase):
     """A simple text display that can be dropped into a DropBlockWidget."""
 
     def __init__(self, text="Hello World", parent=None):
-        super().__init__(parent)
+        super().__init__(parent, hasTitle=True)
         self.label.setText(text)
-    
-    
+        self.editTextbtn = QPushButton("+")
+        self.editTextbtn.setToolTip("Edit the text displayed in this block")
+        self.editTextbtn.clicked.connect(self.edit_text)
+        self.layout().addWidget(self.editTextbtn)
 
+    def edit_text(self):
+        text, ok = QInputDialog.getText(self, "Edit Text", "Enter new text:", text=self.label.text())
+        if ok:
+            self.label.setText(text)
+    
+    
+class DropBlockItemImage(DropBlockItemBase):
+    """Display a project image scaled to fit the drop block."""
+
+    def __init__(self, image_path, parent=None):
+        super().__init__(parent)
+        image_path = Path(image_path)
+        if not image_path.is_absolute():
+            image_path = Path(__file__).resolve().parent / image_path
+        self.image = QPixmap(str(image_path))
+        self.image_display = QLabel()
+        self.image_display.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.image_display.setMinimumSize(80, 60)
+        self.layout().addWidget(self.image_display, 1)
+        if self.image.isNull():
+            self.image_display.setText(f"Image not found:\n{image_path.name}")
+        else:
+            self.update_image_size()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            file_dialog = QFileDialog(self, "Select Image")
+            file_dialog.setNameFilter("Images (*.png *.jpg *.bmp *.gif)")
+            if file_dialog.exec():
+                selected_files = file_dialog.selectedFiles()
+                if selected_files:
+                    new_image_path = Path(selected_files[0])
+                    new_image = QPixmap(str(new_image_path))
+                    if not new_image.isNull():
+                        self.image = new_image
+                        self.update_image_size()
+                    else:
+                        QMessageBox.warning(
+                            self,
+                            "Invalid Image",
+                            f"The selected file is not a valid image:\n{new_image_path.name}",
+                        )
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.update_image_size()
+
+    def update_image_size(self):
+        if not self.image.isNull():
+            self.image_display.setPixmap(
+                self.image.scaled(
+                    self.image_display.size(),
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+            )
+
+#region dropblockitemverticalslider
+class DropBlockItemVerticalSlider(DropBlockItemBase):
+    """Display telemetry data as a vertical bar"""
+
+    def __init__(self, sourceDataName, sourceMin=0,sourceMax=100,title=None, parent=None):
+        if title is not None:
+            super().__init__(parent,hasTitle=True)
+            self.label.setText(title)
+        else:
+            super().__init__(parent,hasTitle=False)
+        self.sourceDataName = sourceDataName
+        slider_layout = QHBoxLayout()
+        slider_layout.addStretch()
+        self.slider = QProgressBar()
+        self.slider.setObjectName("ThrottleBar")
+        self.slider.setRange(sourceMin, sourceMax)
+        self.slider.setValue(sourceMin)
+        self.slider.setOrientation(Qt.Orientation.Vertical)
+        
+        self.slider.setMinimumHeight(110)
+        
+        slider_layout.addWidget(self.slider)
+        self.value_label = QLabel("0%")
+        self.value_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        slider_layout.addWidget(self.value_label)
+        slider_layout.addStretch()
+        self.layout().addLayout(slider_layout, 1)
+
+    def updateTelemetry(self, teleData):
+        throttle = getattr(teleData, self.sourceDataName)
+        self.slider.setValue(round(max(self.slider.minimum(), min(self.slider.maximum(), throttle))))
+        self.value_label.setText(f"{throttle:.0f}%")
+
+
+class DropBlockItemGauge(DropBlockItemBase):
+    """Display vehicle telemetry with a compact circular gauge."""
+
+    def __init__(self,sourceDataName, minVal=0,maxVal=100,MajTicks=8,unit="",title="", parent=None):
+
+        super().__init__(parent,hasTitle=False)
+        self.sourceDataName = sourceDataName
+
+        self.gauge = CircularGauge(
+            title=title,
+            unit=unit,
+            min_val=minVal,
+            max_val=maxVal,
+            major_ticks=MajTicks,
+            accent_color=QColor("#8809D1"),
+            minimum_size=150,
+        )
+        self.layout().addWidget(self.gauge, 1)
+
+    def updateTelemetry(self, teleData):
+        value = getattr(teleData, self.sourceDataName)
+        self.gauge.set_value(value)
+
+#region drag dashboard
 class CustomDragDropDashboard(QWidget):
     """A grid of content blocks that can be reset and rearranged."""
 
@@ -903,7 +1033,7 @@ class CustomDragDropDashboard(QWidget):
         self.setLayout(self.mainlayout)
 
         block_id = 0
-        for row in range(3):
+        for row in range(2):
             for column in range(5):
                 block = DropBlockWidget(self, block_id, self)
                 block.set_content(DropBlockItemTextDisplay(f"Block {block_id}"))
@@ -911,6 +1041,23 @@ class CustomDragDropDashboard(QWidget):
                 self.block_positions[block_id] = (row, column)
                 self.mainlayout.addWidget(block, row, column)
                 block_id += 1
+
+        #add all available disply items here
+        self.set_available_items({
+            "Text Display": lambda: DropBlockItemTextDisplay("Hello World"),
+            "Image": lambda: DropBlockItemImage("indicator_left.png"),
+            "Throttle Position": lambda: DropBlockItemVerticalSlider("throttle_position", 0, 100, title="Throttle"),
+            "Brake Position": lambda: DropBlockItemVerticalSlider("brake_position", 0, 100, title="Brake"),
+            "Vehicle Speed Gauge": lambda: DropBlockItemGauge("speed",0,160,8,title="Speed"),
+            "Oil Temp Gauge": lambda: DropBlockItemGauge("oil_temp",0,160,8,unit="°C",title="Oil Temp"),
+        })
+
+    def updateTelemetry(self, teleData):
+        for block in self.blocks.values():
+            content = block.content_widget
+            update_telemetry = getattr(content, "updateTelemetry", None)
+            if update_telemetry is not None:
+                update_telemetry(teleData)
 
     def set_available_items(self, items):
         """Register content factories that can be selected in every block."""
@@ -964,6 +1111,12 @@ class CarDashboard(QMainWindow):
         super().__init__()
         self.setWindowTitle("Z Cluster")
         self.resize(1024, 600)  # Standard 7-10 inch automotive screen aspect ratio
+
+        # only show fullscreen when in normal mode, else show windowed
+        if not DEBUG and not TEST_MODE:
+            self.setWindowFlags(Qt.FramelessWindowHint)
+            self.showFullScreen()
+        #TODO add a way to exit app when in fullscreen mode
 
         self.telemetry = telemetry_data
 
@@ -1204,11 +1357,16 @@ class CarDashboard(QMainWindow):
     def update_telemetry(self):
         self.sim_time += 0.02
 
+        self.lbl_time.setText(datetime.now().strftime("%H:%M"))
+
         if self.demo_active:
             self.telemetry.rpm = 0.8 + self.sim_time % 7
             self.telemetry.gear = int((self.sim_time / 7) % 5) + 2
             self.telemetry.throttle_position = (
                 45 + 35 * math.sin(self.sim_time * 0.7)
+            )
+            self.telemetry.brake_position = (
+                45 + 35 * math.sin(self.sim_time * 0.9)
             )
             self.telemetry.clutch_engaged = self.sim_time % 7 < 6.8
             self.telemetry.steering_angle = 120 * math.sin(self.sim_time * 0.5)
@@ -1237,6 +1395,7 @@ class CarDashboard(QMainWindow):
         self.standardDash.updateTelemetry(self.telemetry,self.sim_time)
         self.basicDash.updateTelemetry(self.telemetry,self.sim_time)
         self.racingDash.updateTelemetry(self.telemetry,self.sim_time)
+        self.customDash.updateTelemetry(self.telemetry)
 
         
         #main window changes
